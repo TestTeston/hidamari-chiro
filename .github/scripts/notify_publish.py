@@ -34,6 +34,53 @@ TODAY = datetime.datetime.now(JST).strftime("%Y-%m-%d")
 TODAY_COMPACT = TODAY.replace("-", "")
 
 
+EXCERPT_MIN = 45   # これだけ溜まったら、次の文の終わりで止める
+EXCERPT_MAX = 140  # これを超えそうなら、次のかたまりは足さない
+SENTENCE_END = "。？！?!」）)"
+
+
+def make_excerpt(body: str) -> str:
+    """記事の冒頭を、必ず文の終わりで止まるように抜き出す。
+    記事はスマホ向けに1行を短く区切っているので、行数では数えず、
+    空行までを1つのかたまりにつなぎ直してから足していく。"""
+    blocks: list[str] = []
+    current = ""
+    for raw in body.strip().split("\n") + [""]:
+        line = re.sub(r"\\$", "", raw.strip()).strip()
+        if line.startswith(("!", "#")):
+            continue
+        # 太字だけの行で文が終わっていないものは見出しなので載せない
+        heading = re.fullmatch(r"\*\*([^*]+)\*\*", line)
+        if heading and not current and heading.group(1)[-1] not in SENTENCE_END:
+            continue
+        # [文字](URL) のリンク記法は文字だけ残す
+        line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
+        line = re.sub(r"[\*_`]", "", line)
+        if line:
+            current += line
+        elif current:
+            blocks.append(current)
+            current = ""
+
+    picked: list[str] = []
+    total = 0
+    for block in blocks:
+        if picked and picked[-1][-1] in SENTENCE_END:
+            if total >= EXCERPT_MIN or total + len(block) > EXCERPT_MAX:
+                break
+        picked.append(block)
+        total += len(block)
+
+    text = "\n".join(picked)
+    if len(text) > EXCERPT_MAX:
+        # 長い段落の記事は、上限までの最後の文で止める
+        ends = [m.end() for m in re.finditer(r"[。？！?!][」）)]?", text)]
+        within = [e for e in ends if e <= EXCERPT_MAX]
+        cut = within[-1] if within else (ends[0] if ends else len(text))
+        text = text[:cut]
+    return text
+
+
 def parse_post(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
@@ -53,24 +100,7 @@ def parse_post(path: str) -> dict:
         m = re.search(rf"^{key}:\s*(.+)$", frontmatter, re.MULTILINE)
         return m.group(1).strip().strip('"').strip("'") if m else ""
 
-    excerpt_lines: list[str] = []
-    for raw in body.strip().split("\n"):
-        line = raw.strip()
-        if not line:
-            if excerpt_lines:
-                break
-            continue
-        if line.startswith("!") or line.startswith("#"):
-            continue
-        # [文字](URL) のリンク記法は文字だけ残す
-        clean = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
-        clean = re.sub(r"[\*_`]", "", clean)
-        clean = re.sub(r"\\$", "", clean)
-        if clean:
-            excerpt_lines.append(clean)
-        if len(excerpt_lines) >= 3:
-            break
-    excerpt = "\n".join(excerpt_lines) or body.strip()[:200]
+    excerpt = make_excerpt(body)
 
     return {
         "title": get("title"),
